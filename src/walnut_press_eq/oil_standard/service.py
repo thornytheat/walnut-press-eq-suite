@@ -123,6 +123,7 @@ class OilStandardService:
                     sample_uid=slot.row.sample_uid,
                     expeller_id=slot.row.expeller_id,
                     cultivar=slot.row.cultivar,
+                    chamber_zone=slot.row.chamber_zone,
                     canonical_key=slot.canonical_key,
                     active_press=slot.active_press,
                     raw_features=raw,

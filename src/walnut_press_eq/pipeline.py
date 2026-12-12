@@ -145,19 +145,24 @@ class WalnutPressOrchestrator:
         pre_model = self._model
         mb_packs: list[ShardMomentPack] = []
         acc = self.gradient.create_accumulator(recipe_ver, pre_model.dim)
-        all_vectors, all_verdicts = [], []
+
+        # 整片一次性完成守卫裁决与熔断分带，微批仅按规范序切片复用同一批裁定，
+        # 保证单条/微批/合批/乱序/多分片五态下熔断结果与权重严格一致。
+        # transform_slots 与 slots 严格同序，微批是规范序槽位的连续切片，按位置切分即可，无二次扫描。
+        all_vectors = self.standard.transform_slots(slots, profile)
+        all_verdicts, guard_decision = self.guard.evaluate_shard(shard_id, all_vectors)
+        slot_positions = {slot.slot_index: idx for idx, slot in enumerate(slots)}
 
         for mb in micro_batches:
-            vecs = self.standard.transform_slots(mb.slots, profile)
-            verdicts, _ = self.guard.evaluate_shard(shard_id, vecs)
-            all_vectors.extend(vecs)
-            all_verdicts.extend(verdicts)
-            mb_packs.append(self.reducer.reduce_vectors(vecs, verdicts, f"{shard_id}-{mb.micro_index}", recipe_ver))
-            acc = self.gradient.accumulate_micro_batch(pre_model, acc, vecs, verdicts)
+            positions = sorted(slot_positions[slot.slot_index] for slot in mb.slots)
+            start, end = positions[0], positions[-1] + 1
+            mb_vecs = all_vectors[start:end]
+            mb_verdicts = all_verdicts[start:end]
+            mb_packs.append(self.reducer.reduce_vectors(mb_vecs, mb_verdicts, f"{shard_id}-{mb.micro_index}", recipe_ver))
+            acc = self.gradient.accumulate_micro_batch(pre_model, acc, mb_vecs, mb_verdicts)
 
         merged_pack = self.reducer.merge_many(mb_packs, recipe_ver, shard_id)
         summary = self.reducer.finalize_summary(merged_pack)
-        _, guard_decision = self.guard.evaluate_shard(shard_id, all_vectors)
         scale_audit = self.standard.audit_scaling(all_vectors, profile)
         post_model, step_outcome, fresh_acc = self.gradient.apply_accumulated_step(pre_model, acc)
 
@@ -292,6 +297,19 @@ class WalnutPressOrchestrator:
         )
         retracted = self.retract_shard("SHARD-EX03-FAULTY", "thermocouple_fly_point_and_jam", second["receipt"]["revision_no"])
         offset_stats = self.reducer.reduce_scalar_series([1e9 + 1.0, 1e9 + 2.0, 1e9 + 3.0, 1e9 + 4.0, 1e9 + 5.0])
+
+        # 熔断分带综合场景：EX-02 五腔室中三个卡料/飞点（严格过半），
+        # 健康腔室（含一个薄壳高油长尾样本）被容纳分带而非整片硬拦。
+        breaker_records = self._build_breaker_records()
+        breaker_batch = self.align_batch(
+            {
+                "batch_id": "BP-REPLAY-03", "shard_id": "SHARD-EX02-BREAKER", "recipe_ver": self.active_recipe_ver,
+                "idempotency_key": "replay-breaker-03", "micro_batch_size": 2,
+                "verify_parity": True, "records": breaker_records,
+            }
+        )
+        breaker_summary = breaker_batch["guard_decision"]["breaker"]
+
         upgrade = self.register_recipe("press-v2026.05", 0.1, 0.04, 3.5, True)
         return {
             "clean_commit_revision": first["receipt"]["revision_no"],
@@ -306,7 +324,24 @@ class WalnutPressOrchestrator:
             "high_offset_variance": offset_stats.variance,
             "upgraded_recipe": upgrade["active_model_recipe"],
             "version_reset_count": upgrade["version_reset_count"],
+            "circuit_breaker": breaker_summary,
+            "breaker_parity_passed": breaker_batch["parity"]["passed"],
         }
+
+    def _build_breaker_records(self) -> list[dict[str, Any]]:
+        base_ms = 1712000200000
+        keys = (
+            "sample_uid", "expeller_id", "chamber_zone", "batch_seq", "cultivar", "cavity_mask",
+            "moisture_pct", "barrel_temp_c", "auger_rpm", "cake_gap_mm", "feed_kg_hr", "oil_content_pct", "residual_oil_pct",
+        )
+        specs = (
+            ("CB-OK-01", "EX-02", 1, 0, "standard_yangbi", True, 5.2, 90.0, 24.0, 1.25, 350.0, 63.4, 8.30),
+            ("CB-FLY-02", "EX-02", 2, 1, "standard_yangbi", True, 5.4, 248.0, 24.0, 1.25, 350.0, 63.5, 8.40),
+            ("CB-JAM-03", "EX-02", 3, 2, "standard_yangbi", True, 5.3, 91.0, 0.4, 1.25, 370.0, 63.3, 8.35),
+            ("CB-YN-04", "EX-02", 4, 3, "yunnan_thin", True, 4.4, 86.0, 22.0, 1.50, 390.0, 71.2, 14.80),
+            ("CB-FLY-05", "EX-02", 5, 4, "standard_yangbi", True, 5.5, 252.0, 24.5, 1.24, 352.0, 63.6, 8.45),
+        )
+        return [{**dict(zip(keys, item)), "press_epoch_ms": base_ms + idx * 1500} for idx, item in enumerate(specs)]
 
     def run_benchmark(self, runs: int = 600, pack_size: int = 32) -> dict[str, Any]:
         return self.evaluator.run_benchmark(runs=runs, pack_size=pack_size).to_dict()

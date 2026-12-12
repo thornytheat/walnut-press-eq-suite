@@ -64,6 +64,7 @@ class ScaledChamberVector:
     sample_uid: str
     expeller_id: str
     cultivar: str
+    chamber_zone: int
     canonical_key: tuple[int, str, int, int, str]
     active_press: bool
     raw_features: tuple[float, ...]

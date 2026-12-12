@@ -78,20 +78,32 @@ class ResidualEvalService:
             shard_map = self._intake.partition_by_expeller(slots, f"EVAL-{mode_name}", micro_batch_size)
             packs, merged_acc = [], self._gradient.create_accumulator(recipe_ver, base_model.dim)
             for shard_id in sorted(shard_map):
+                shard_slots = [slot for mb in shard_map[shard_id] for slot in mb.slots]
+                # 熔断按机台整片裁定，微批仅复用同一份按样本键确定的裁决
+                shard_vecs = self._standard.transform_slots(shard_slots, profile)
+                shard_verdicts, _ = self._guard.evaluate_shard(shard_id, shard_vecs)
+                position = {slot.slot_index: idx for idx, slot in enumerate(shard_slots)}
                 local_packs, local_acc = [], self._gradient.create_accumulator(recipe_ver, base_model.dim)
                 for mb in shard_map[shard_id]:
-                    vecs = self._standard.transform_slots(mb.slots, profile)
-                    verdicts, _ = self._guard.evaluate_shard(shard_id, vecs)
+                    idxs = sorted(position[slot.slot_index] for slot in mb.slots)
+                    vecs = shard_vecs[idxs[0]:idxs[-1] + 1]
+                    verdicts = shard_verdicts[idxs[0]:idxs[-1] + 1]
                     local_packs.append(self._reducer.reduce_vectors(vecs, verdicts, shard_id, recipe_ver))
                     local_acc = self._gradient.accumulate_micro_batch(base_model, local_acc, vecs, verdicts)
                 packs.append(self._reducer.merge_many(local_packs, recipe_ver, shard_id))
                 merged_acc = self._gradient.merge_accumulators(merged_acc, local_acc)
         else:
             step = max(1, len(slots) if micro_batch_size is None else micro_batch_size)
+            micro_batches = self._intake.slice_micro_batches(slots, step, f"EVAL-{mode_name}", f"SHARD-{mode_name}")
+            # 无论微批大小如何，守卫与熔断都在整片上一次性裁定，保证切分无关
+            all_vecs = self._standard.transform_slots(slots, profile)
+            all_verdicts, _ = self._guard.evaluate_shard(f"SHARD-{mode_name}", all_vecs)
+            position = {slot.slot_index: idx for idx, slot in enumerate(slots)}
             packs, merged_acc = [], self._gradient.create_accumulator(recipe_ver, base_model.dim)
-            for mb in self._intake.slice_micro_batches(slots, step, f"EVAL-{mode_name}", f"SHARD-{mode_name}"):
-                vecs = self._standard.transform_slots(mb.slots, profile)
-                verdicts, _ = self._guard.evaluate_shard(mb.shard_id, vecs)
+            for mb in micro_batches:
+                idxs = sorted(position[slot.slot_index] for slot in mb.slots)
+                vecs = all_vecs[idxs[0]:idxs[-1] + 1]
+                verdicts = all_verdicts[idxs[0]:idxs[-1] + 1]
                 packs.append(self._reducer.reduce_vectors(vecs, verdicts, f"{mb.shard_id}-{mb.micro_index}", recipe_ver))
                 merged_acc = self._gradient.accumulate_micro_batch(base_model, merged_acc, vecs, verdicts)
 

@@ -74,9 +74,23 @@
 }
 ```
 状态码：
-- `200 OK`：提交成功或幂等重放成功（返回 `replayed` 标志、检查点修订号、归约摘要、残差对账与五态等价偏差）。
+- `200 OK`：提交成功或幂等重放成功（返回 `replayed` 标志、检查点修订号、归约摘要、残差对账、榨膛熔断分带裁定 `guard_decision.breaker` 与五态等价偏差）。
 - `400 Bad Request`：JSON 非法、缺少必需字段或参数类型错误。
 - `409 Conflict`：乐观锁修订号冲突、幂等键负载冲突或规则版本未注册。
+
+`guard_decision.breaker` 为系统熔断分带裁定摘要（`CircuitBreakerAdjudication`），字段包括：
+
+| 字段 | 说明 |
+| --- | --- |
+| `breaker_triggered` | 本分片是否有任一机台故障腔室占比严格过半而触发熔断 |
+| `tripped_expellers` | 触发熔断的机台编号列表（按 `expeller_id` 排序） |
+| `expeller_breakers` | 每台机台的腔室统计：`active_chamber_total`、`faulty_chamber_count`、`faulty_chamber_ratio`、`faulty_zones`、`isolated_samples`、`contained_samples`、`containment_weight_cap` |
+| `jam_flypoint_isolated_count` | 卡料/飞点硬故障隔离样本数 |
+| `breaker_contained_count` | 熔断机台健康腔室被容纳分带（权重上收至 0.5、未硬拦）的样本数 |
+| `long_tail_salvaged_count` | 薄壳高油长尾挽救样本数 |
+| `unlabeled_cultivar_count` | 未注册品种、按标准带挽救的样本数 |
+| `single_sensor_degraded_count` | 单传感掉线降权样本数 |
+| `high_oil_drift_rejected_count` | 普通仁含油仪漂高、被拒绝进入薄壳校准带的样本数 |
 
 ### 3.4 `GET /oilpress/archive`
 返回当前生效规则版本、最新检查点权重摘要、已提交分片列表与已撤回分片列表。

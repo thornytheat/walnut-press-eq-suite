@@ -159,6 +159,56 @@ class TestCakeGradient(unittest.TestCase):
         bands = {self.gradient.route_band(v) for v in vecs if v.active_press}
         self.assertEqual(bands, set(BAND_NAMES))
 
+    def test_high_oil_reading_on_standard_kernel_never_enters_thin_shell_band(self) -> None:
+        # 普通漾濞仁含油仪漂高至 70.5%：只认品种注册，不认含油率捷径，必须走标准带
+        from walnut_press_eq.oil_standard import OilStandardService
+        from walnut_press_eq.kernel_intake import KernelIntakeService
+
+        rows = _training_rows()
+        drift_row = PressTelemetryRow(
+            sample_uid="DRIFT-OIL",
+            expeller_id="EX-01",
+            chamber_zone=4,
+            press_epoch_ms=1713000009000,
+            batch_seq=9,
+            cultivar="standard_yangbi",
+            cavity_mask=True,
+            moisture_pct=5.6,
+            barrel_temp_c=91.0,
+            auger_rpm=24.0,
+            cake_gap_mm=1.25,
+            feed_kg_hr=350.0,
+            oil_content_pct=70.5,
+            residual_oil_pct=8.6,
+        )
+        unknown_row = PressTelemetryRow(
+            sample_uid="UNLABELED",
+            expeller_id="EX-02",
+            chamber_zone=4,
+            press_epoch_ms=1713000010000,
+            batch_seq=10,
+            cultivar="wild_xinjiang_2026",
+            cavity_mask=True,
+            moisture_pct=5.9,
+            barrel_temp_c=90.0,
+            auger_rpm=23.0,
+            cake_gap_mm=1.3,
+            feed_kg_hr=340.0,
+            oil_content_pct=69.8,
+            residual_oil_pct=8.9,
+        )
+        all_rows = rows + [drift_row, unknown_row]
+        slots, _ = KernelIntakeService().ingest_rows(all_rows)
+        profile = OilStandardService().fit_profile(slots, recipe_ver="band-guard")
+        vecs = OilStandardService().transform_slots(slots, profile)
+        by_uid = {v.sample_uid: v for v in vecs}
+
+        self.assertEqual(self.gradient.route_band(by_uid["DRIFT-OIL"]), "standard_press")
+        self.assertEqual(self.gradient.route_band(by_uid["UNLABELED"]), "standard_press")
+        # 注册的薄壳品种仍然进入高油薄壳带
+        yunnan = next(v for v in vecs if v.cultivar == "yunnan_thin")
+        self.assertEqual(self.gradient.route_band(yunnan), "high_oil_thin_shell")
+
 
 if __name__ == "__main__":
     unittest.main()

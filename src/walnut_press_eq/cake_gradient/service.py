@@ -53,7 +53,9 @@ class CakeGradientService:
         return GradientAccumulator(recipe_ver, dim, buffers, 0, 0, 0)
 
     def route_band(self, vector: ScaledChamberVector) -> str:
-        if vector.cultivar in HIGH_OIL_CULTIVARS or (vector.valid_mask[5] and vector.raw_features[5] >= 68.0):
+        # 薄壳高油校准带仅对已注册长尾品种（yunnan_thin / aksu_paper）开放；
+        # 含油仪漂高的普通仁与未标品种一律走标准带，不得污染薄壳校准。
+        if vector.cultivar in HIGH_OIL_CULTIVARS:
             return "high_oil_thin_shell"
         if vector.valid_mask[0] and vector.raw_features[0] < 5.2:
             return "low_moisture"
